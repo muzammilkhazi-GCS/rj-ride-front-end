@@ -1,8 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Staging-only Worker, deliberately distinct from  production's "rj-ravani-front-end"
-  // (main-vendor, Next.js) so a staging deploy can never overwrite the live Worker.
-  "name": "rj-ravani-front-end-stg",
+  // Production Worker (main-vendor). Staging uses the distinct "-stg" Worker on main-stg-vendor.
+  "name": "rj-ravani-front-end",
   "main": "worker/index.ts",
   "compatibility_date": "2025-03-25",
   "assets": { "directory": "./dist", "binding": "ASSETS" },

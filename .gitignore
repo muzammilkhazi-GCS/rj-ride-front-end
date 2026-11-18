@@ -2,4 +2,4 @@ node_modules
 dist
 *.tsbuildinfo
 
-.early.coverage
+.early.coverage.env
