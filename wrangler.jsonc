@@ -6,5 +6,5 @@
   "main": "worker/index.ts",
   "compatibility_date": "2025-03-25",
   "assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "single-page-application" },
-  "vars": { "API_ORIGIN": "https://api-ravani.fl8.in" }
+  "vars": { "API_ORIGIN": "https://api-ravani.rezolv.app" }
 }

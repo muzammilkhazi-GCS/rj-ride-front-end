@@ -4,7 +4,7 @@ import type { paths } from "./schema.d";
 
 // VITE_API_ORIGIN: the API server origin for cross-origin deployments (e.g. staging).
 // Leave empty/unset for same-origin production where /api/* is proxied on the same domain.
-// Example: VITE_API_ORIGIN=https://api-ravani.fl8.in
+// Example: VITE_API_ORIGIN=https://api-ravani.rezolv.app
 const _apiOrigin = (import.meta.env.VITE_API_ORIGIN ?? "").replace(/\/$/, "");
 export const apiBaseUrl: string = _apiOrigin ? `${_apiOrigin}/api` : "/api";
 
@@ -120,7 +120,7 @@ export async function csrfFetch(
   init: RequestInit = {},
 ): Promise<Response> {
   // Resolve relative /api/... paths: replace the /api prefix with the full apiBaseUrl so
-  // cross-origin staging targets api-ravani.fl8.in rather than the frontend origin.
+  // cross-origin staging targets api-ravani.rezolv.app rather than the frontend origin.
   let resolved: RequestInfo | URL = input;
   if (typeof input === "string" && input.startsWith("/api/")) {
     resolved = `${apiBaseUrl}${input.slice(4)}`; // slice(4) drops "/api", keeps "/v1/..."
