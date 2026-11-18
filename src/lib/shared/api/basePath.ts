@@ -9,8 +9,8 @@
  * `/api/*` itself) and failed at http://host:3001. Every same-origin API call must go through
  * `apiUrl()`; `/vendor/api/…` resolves correctly through both entry points.
  *
- * Cross-origin deployments (e.g. staging at ravani.fl8.in calling api-ravani.fl8.in directly):
- * set VITE_API_ORIGIN=https://api-ravani.fl8.in. When set, apiUrl() returns an absolute URL to
+ * Cross-origin deployments (e.g. staging at ravani.rezolv.app calling api-ravani.rezolv.app directly):
+ * set VITE_API_ORIGIN=https://api-ravani.rezolv.app. When set, apiUrl() returns an absolute URL to
  * the API origin and the basePath prefix is omitted — there is no proxy to route through.
  */
 // Use import.meta.env so Vite statically replaces this at build time — process.env.* is a
@@ -18,7 +18,7 @@
 export const BASE_PATH = (import.meta.env.NEXT_PUBLIC_BASE_PATH as string | undefined) ?? "";
 
 // VITE_API_ORIGIN: cross-origin API server origin. Leave empty/unset for same-origin production
-// where /vendor/api/* is proxied by the Cloudflare Worker. Example: https://api-ravani.fl8.in
+// where /vendor/api/* is proxied by the Cloudflare Worker. Example: https://api-ravani.rezolv.app
 const _apiOrigin = (import.meta.env.VITE_API_ORIGIN ?? "").replace(/\/$/, "");
 
 // Full base URL for createClient: cross-origin uses the explicit origin; same-origin uses the
@@ -27,7 +27,7 @@ export const apiBaseUrl: string = _apiOrigin ? `${_apiOrigin}/api` : `${BASE_PAT
 
 /**
  * Resolve a root-relative API path to the correct URL for fetch.
- * - Cross-origin: prepends the API origin (https://api-ravani.fl8.in/api/v1/...)
+ * - Cross-origin: prepends the API origin (https://api-ravani.rezolv.app/api/v1/...)
  * - Same-origin: prepends the basePath (/vendor/api/v1/...)
  * - Absolute URLs pass through unchanged.
  */
