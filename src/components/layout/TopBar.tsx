@@ -3,6 +3,8 @@ import { usePathname } from "@/lib/router";
 import { LogOut, Menu, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { activeItem } from "@/components/layout/nav";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { AppVersion } from "@/components/ui/AppVersion";
 
 interface TopBarProps {
   onMenuClick?: () => void;
@@ -13,6 +15,22 @@ export const TopBar: React.FC<TopBarProps> = ({ onMenuClick }) => {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setLogoutError(null);
+    try {
+      await logout();
+      setConfirmOpen(false);
+    } catch (err) {
+      // Keep the dialog open and say why, so the user can retry or cancel.
+      setLogoutError(err instanceof Error ? err.message : "Sign out failed.");
+    } finally {
+      setSigningOut(false);
+    }
+  };
   const title = activeItem(pathname)?.label ?? "Platform console";
   const initials = (user?.name || (user?.email ?? "SU").split("@")[0] || "SU")
     .split(/[\s._-]+/)
@@ -22,6 +40,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onMenuClick }) => {
     .toUpperCase();
 
   return (
+    <>
     <header className="h-16 border-b border-border/70 glass flex items-center justify-between px-3 sm:px-5 sticky top-0 z-30">
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
@@ -42,6 +61,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onMenuClick }) => {
           Superuser · read-only
         </span>
 
+        <AppVersion className="hidden md:inline text-xs text-text-secondary" />
         <div className="relative">
           <button
             onClick={() => setMenuOpen((o) => !o)}
@@ -67,27 +87,33 @@ export const TopBar: React.FC<TopBarProps> = ({ onMenuClick }) => {
                 </div>
                 <button
                   role="menuitem"
-                  onClick={async () => {
+                  onClick={() => {
+                    // Ask first — the actual sign-out runs from the confirmation dialog below.
                     setLogoutError(null);
-                    try {
-                      await logout();
-                      setMenuOpen(false);
-                    } catch (err) {
-                      setLogoutError(err instanceof Error ? err.message : "Sign out failed.");
-                    }
+                    setMenuOpen(false);
+                    setConfirmOpen(true);
                   }}
                   className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-danger hover:bg-danger/5 text-left transition-colors"
                 >
                   <LogOut className="w-4 h-4" /> Sign out
                 </button>
-                {logoutError && (
-                  <p role="alert" className="px-4 pb-2 text-xs text-danger">{logoutError}</p>
-                )}
               </div>
             </>
           )}
         </div>
       </div>
     </header>
+
+    <ConfirmDialog
+      open={confirmOpen}
+      title="Sign out?"
+      message="You will need to sign in again to use the platform console."
+      confirmLabel="Sign out"
+      busy={signingOut}
+      error={logoutError}
+      onConfirm={() => void handleSignOut()}
+      onCancel={() => { if (!signingOut) { setConfirmOpen(false); setLogoutError(null); } }}
+    />
+    </>
   );
 };

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { AppVersion } from "@/components/ui/AppVersion";
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -86,6 +87,8 @@ export default function LoginPage() {
               {loading ? "Signing in…" : "Sign in"}
             </button>
           </form>
+
+          <p className="mt-5 text-center text-[11px] text-text-secondary"><AppVersion /></p>
         </div>
       </div>
     </div>
