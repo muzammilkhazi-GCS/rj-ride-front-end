@@ -10,3 +10,4 @@ language as the Admin portal (Next.js 15, React 19, Tailwind v4, TanStack Query)
 
 Open it on `127.0.0.1:3003` (not `localhost`) if the Admin portal is open on `localhost:3000`:
 cookies are shared per host, so two portals on the same host would overwrite each other's session.
+  
