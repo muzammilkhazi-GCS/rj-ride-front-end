@@ -92,18 +92,22 @@ export const NotificationsTab: React.FC = () => {
       >
         <div className="space-y-4">
           <p className="text-xs text-text-secondary">
-            When a trip is allocated to a vendor — whether booked manually, via roster/bulk
-            upload, or through RITMO — RIDE emails this address. Leave blank to turn these alerts
+            RIDE emails every address listed here (one message each) when a new RITMO request
+            lands in this portal, and when a trip is allocated to a vendor — whether booked
+            manually, via roster/bulk upload, or through RITMO. Leave blank to turn these alerts
             off. (The vendor itself is emailed separately, at its own Notification Email set under
             the Vendors tab.)
           </p>
 
-          <FormField label="Admin notification email" hint="Leave blank to disable these alerts.">
+          <FormField
+            label="Admin notification emails"
+            hint="Separate several addresses with commas. Leave blank to disable these alerts."
+          >
             <input
-              type="email"
+              type="text"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="ops@yourcompany.com"
+              placeholder="ops@yourcompany.com, manager@yourcompany.com"
               className="w-full h-9 px-3 border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-brand-blue/20 focus:border-brand-blue"
             />
           </FormField>

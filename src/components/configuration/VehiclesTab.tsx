@@ -39,9 +39,42 @@ interface VehicleWriteInput {
   // only assigned once the device is registered there). Used by pair_traccar_devices to match
   // Traccar's uniqueId; settable here too for a one-off manual entry.
   imei?: string;
+  // Phone number of the SIM inside the GPS tracker + the tracker's make. The backend texts the
+  // setup SMS to this SIM on its own in the background (tracking.provision_trackers) — there is
+  // no manual send step anywhere in the portal.
+  tracker_sim?: string | null;
+  tracker_model?: TrackerModel;
   // Only meaningful (and only shown) when the vendor operates at more than one airport.
   airport_code?: string;
   is_active?: boolean;
+}
+
+type TrackerModel = "concox_gt06" | "coban_tk103" | "teltonika_fmb";
+
+// Same values as the backend's Vehicle.TrackerModel.
+const TRACKER_MODEL_OPTIONS: { value: TrackerModel; label: string }[] = [
+  { value: "concox_gt06", label: "Concox / GT06" },
+  { value: "coban_tk103", label: "Coban / TK103" },
+  { value: "teltonika_fmb", label: "Teltonika FMB" },
+];
+
+// Read-only setup progress the backend reports for a vehicle (not in the generated schema yet).
+interface TrackerSetupInfo {
+  tracker_setup_sent_at?: string | null;
+  tracker_setup_attempts?: number;
+  tracker_connected_at?: string | null;
+}
+
+function trackerSetupText(info: TrackerSetupInfo | null, hasSim: boolean): string {
+  if (!hasSim) return "";
+  if (info?.tracker_connected_at) {
+    return `Connected — the tracker is reporting its location (since ${new Date(info.tracker_connected_at).toLocaleString()}).`;
+  }
+  if (info?.tracker_setup_sent_at) {
+    const tries = info.tracker_setup_attempts ?? 1;
+    return `Setup SMS sent ${new Date(info.tracker_setup_sent_at).toLocaleString()} (${tries} ${tries === 1 ? "try" : "tries"}). Waiting for the tracker to report.`;
+  }
+  return "The setup SMS will be sent automatically within a couple of minutes of saving.";
 }
 
 interface VehiclesTabProps {
@@ -198,20 +231,27 @@ export const VehiclesTab: React.FC<VehiclesTabProps> = ({ searchQuery = "" }) =>
   // Deactivation asks for confirmation first (it removes the vehicle from the fleet).
   const [confirmTarget, setConfirmTarget] = useState<{ id: string; label: string } | null>(null);
 
-  const emptyForm: VehicleWriteInput = { vendor: "", vehicle_type: "", vehicle_name: "", plate: "", traccar_device_id: "", imei: "", airport_code: "", is_active: true };
+  const emptyForm: VehicleWriteInput = { vendor: "", vehicle_type: "", vehicle_name: "", plate: "", traccar_device_id: "", imei: "", tracker_sim: "", tracker_model: "concox_gt06", airport_code: "", is_active: true };
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState<VehicleWriteInput>(emptyForm);
+  const [trackerSetup, setTrackerSetup] = useState<TrackerSetupInfo | null>(null);
 
   const openCreate = () => {
     setEditingId(null);
     setFormData(emptyForm);
+    setTrackerSetup(null);
     setDrawerOpen(true);
   };
 
   const openEdit = (vehicle: ApiVehicle) => {
     setEditingId(vehicle.id);
     const vehicleImei = (vehicle as { imei?: string }).imei;
+    const tracker = vehicle as {
+      tracker_sim?: string | null;
+      tracker_model?: TrackerModel;
+    } & TrackerSetupInfo;
+    setTrackerSetup(tracker);
     setFormData({
       vendor: vehicle.vendor,
       vehicle_type: vehicle.vehicle_type,
@@ -219,6 +259,8 @@ export const VehiclesTab: React.FC<VehiclesTabProps> = ({ searchQuery = "" }) =>
       plate: vehicle.plate,
       traccar_device_id: vehicle.traccar_device_id ?? "",
       imei: vehicleImei ?? "",
+      tracker_sim: tracker.tracker_sim ?? "",
+      tracker_model: tracker.tracker_model ?? "concox_gt06",
       airport_code: vehicle.airport_code ?? "",
       is_active: vehicle.is_active,
     });
@@ -246,6 +288,9 @@ export const VehiclesTab: React.FC<VehiclesTabProps> = ({ searchQuery = "" }) =>
       plate: formData.plate.trim(),
       traccar_device_id: formData.traccar_device_id?.trim() || undefined,
       imei: formData.imei?.trim() || undefined,
+      // null clears it (no tracker SIM); the backend stops texting this vehicle.
+      tracker_sim: formData.tracker_sim?.trim() || null,
+      tracker_model: formData.tracker_model,
       airport_code: showAirport ? formData.airport_code : "",
       is_active: formData.is_active,
     };
@@ -480,6 +525,41 @@ export const VehiclesTab: React.FC<VehiclesTabProps> = ({ searchQuery = "" }) =>
             </p>
           </FormField>
 
+          <FormField label="GPS Tracker SIM Number">
+            <Input
+              value={formData.tracker_sim ?? ""}
+              onChange={(e) => setFormData({ ...formData, tracker_sim: e.target.value })}
+              placeholder="Optional — e.g. +919876543210"
+              inputMode="tel"
+            />
+            <p className="text-xs text-text-secondary mt-1">
+              The phone number of the SIM card inside the GPS tracker (not the driver&apos;s
+              phone). Once saved, RIDE automatically texts the tracker its setup message so it
+              starts sending this car&apos;s live location — nothing else to do.
+            </p>
+            {trackerSetupText(trackerSetup, !!formData.tracker_sim?.trim()) && (
+              <p
+                className={`text-xs mt-1 font-medium ${
+                  trackerSetup?.tracker_connected_at ? "text-green-700" : "text-amber-700"
+                }`}
+              >
+                {trackerSetupText(trackerSetup, !!formData.tracker_sim?.trim())}
+              </p>
+            )}
+          </FormField>
+
+          <FormField label="GPS Tracker Model">
+            <SearchableSelect
+              options={TRACKER_MODEL_OPTIONS}
+              value={formData.tracker_model ?? "concox_gt06"}
+              onChange={(val) => setFormData({ ...formData, tracker_model: (val || "concox_gt06") as TrackerModel })}
+              placeholder="Select tracker make…"
+            />
+            <p className="text-xs text-text-secondary mt-1">
+              The make printed on the tracker. Each make understands a different setup message.
+            </p>
+          </FormField>
+
           <FormField label="Traccar Device ID">
             <Input
               value={formData.traccar_device_id ?? ""}
@@ -490,8 +570,8 @@ export const VehiclesTab: React.FC<VehiclesTabProps> = ({ searchQuery = "" }) =>
             <p className="text-xs text-text-secondary mt-1">
               Traccar&apos;s <strong>numeric device id</strong> (the <code>id</code> column in
               Traccar → Devices) — not the IMEI or plate. GPS only reaches this vehicle when this
-              matches. Usually auto-filled by running <code>pair_traccar_devices</code> once the
-              IMEI above is set; only edit this directly if you already know the exact number.
+              matches. Filled in automatically once the IMEI above is set (RIDE registers the
+              tracker in Traccar in the background); only edit this if you know the exact number.
             </p>
           </FormField>
 
