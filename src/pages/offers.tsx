@@ -8,12 +8,14 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { SearchableSelect } from "@/components/ui/SearchableSelect";
 import { Inbox, RefreshCw, CheckCircle, Car, MapPin, User, Phone, Search } from "lucide-react";
+import { computeFleetBusy } from "@/lib/fleetBusy";
 
 type Vehicle = components["schemas"]["Vehicle"];
 
 /** Just enough of a trip to work out which assets are busy. */
 interface TripLite {
   id: string;
+  pickup_at?: string | null;
   vehicles?: { status: string; vehicle?: string | null; driver?: string | null }[];
 }
 type Driver = components["schemas"]["Driver"];
@@ -156,22 +158,11 @@ export default function OffersPage() {
 
   // Assets already committed to a live trip: still listed, but greyed out and unselectable, so the
   // vendor sees the whole fleet and why something is unavailable. Freed the moment the trip ends.
+  // A vehicle/driver on a trip for over an hour, or already dropped, counts as free again
+  // (lib/fleetBusy.ts — same rule as the admin Availability page).
   const { busyVehicleIds, busyDriverIds } = useMemo(() => {
-    const ACTIVE = new Set([
-      "ASSIGNED", "DRIVER_ACCEPTED", "EN_ROUTE_PICKUP", "AT_PICKUP", "PAX_PICKED",
-      "IN_TRANSIT", "AT_DROP", "PAX_DROPPED", "BREAKDOWN", "ACCIDENT", "VEHICLE_SWAP", "DELAYED", "SOS",
-    ]);
-    const v = new Set<string>();
-    const d = new Set<string>();
-    for (const trip of myTrips) {
-      for (const tv of trip.vehicles ?? []) {
-        if (ACTIVE.has(tv.status)) {
-          if (tv.vehicle) v.add(tv.vehicle);
-          if (tv.driver) d.add(tv.driver);
-        }
-      }
-    }
-    return { busyVehicleIds: v, busyDriverIds: d };
+    const { vehicleIds, driverIds } = computeFleetBusy(myTrips);
+    return { busyVehicleIds: vehicleIds, busyDriverIds: driverIds };
   }, [myTrips]);
 
   const vehicleOptions = useMemo(

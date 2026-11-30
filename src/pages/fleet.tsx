@@ -4,6 +4,7 @@ import { apiClient, csrfFetch, keys, useLanguageStore, t } from "@/lib/shared";
 import type { components } from "@/lib/shared/api/schema.d";
 import { useVendorTrips } from "@/hooks/useVendorTrips";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { computeFleetBusy } from "@/lib/fleetBusy";
 import { Tabs } from "@/components/ui/Tabs";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
@@ -26,39 +27,18 @@ const TABS = [
   { id: "breakdown", label: "Breakdown" },
 ];
 
-// A vehicle/driver counts as "on trip" while its trip-vehicle is in any live (non-PENDING,
-// non-terminal) state. PENDING has no vehicle yet; COMPLETED/CANCELLED/NO_SHOW are done.
-const ON_TRIP_STATUSES = new Set([
-  "ASSIGNED",
-  "DRIVER_ACCEPTED",
-  "EN_ROUTE_PICKUP",
-  "AT_PICKUP",
-  "PAX_PICKED",
-  "IN_TRANSIT",
-  "AT_DROP",
-  "PAX_DROPPED",
-  "BREAKDOWN",
-  "ACCIDENT",
-  "VEHICLE_SWAP",
-  "DELAYED",
-  "SOS",
-]);
-
-/** Sets of vehicle ids and driver ids currently committed to a live trip. */
-function useOnTripSets(): { vehicleIds: Set<string>; driverIds: Set<string> } {
+/** Sets of vehicle ids and driver ids currently on a trip. A vehicle/driver whose trip has run
+ * for more than an hour, or whose drop is already performed, counts as available (see
+ * lib/fleetBusy.ts) — the same rule as the admin Availability page. */
+function useOnTripSets(): {
+  vehicleIds: Set<string>;
+  driverIds: Set<string>;
+  releasedDriverIds: Set<string>;
+} {
   const { data: trips = [] } = useVendorTrips();
   return useMemo(() => {
-    const vehicleIds = new Set<string>();
-    const driverIds = new Set<string>();
-    for (const trip of trips) {
-      for (const tv of trip.vehicles ?? []) {
-        if (ON_TRIP_STATUSES.has(tv.status)) {
-          if (tv.vehicle) vehicleIds.add(tv.vehicle);
-          if (tv.driver) driverIds.add(tv.driver);
-        }
-      }
-    }
-    return { vehicleIds, driverIds };
+    const { vehicleIds, driverIds, releasedDriverIds } = computeFleetBusy(trips);
+    return { vehicleIds, driverIds, releasedDriverIds };
   }, [trips]);
 }
 
@@ -433,7 +413,13 @@ function DriversTab({ onTripIds, search }: { onTripIds: Set<string>; search: str
  * otherwise — reassign_vehicle() only ever checks/changes the NEW driver's availability, never
  * the old one's, so nothing else ever clears them).
  */
-function BreakdownTab({ driverTripIds }: { driverTripIds: Set<string> }) {
+function BreakdownTab({
+  driverTripIds,
+  releasedDriverIds,
+}: {
+  driverTripIds: Set<string>;
+  releasedDriverIds: Set<string>;
+}) {
   const { addToast } = useToast();
   const queryClient = useQueryClient();
 
@@ -499,7 +485,11 @@ function BreakdownTab({ driverTripIds }: { driverTripIds: Set<string> }) {
   // Stuck: still shows ON_TRIP but isn't actually on any live trip anymore — the mismatch left
   // behind when reassign_vehicle() moves their trip to someone else without ever touching them.
   const stuckDrivers = drivers.filter(
-    (d) => (d as unknown as { status?: string }).status === "ON_TRIP" && !driverTripIds.has(d.id)
+    (d) =>
+      (d as unknown as { status?: string }).status === "ON_TRIP" &&
+      !driverTripIds.has(d.id) &&
+      // Already shown as available by the one-hour rule — not stuck, nothing to fix by hand.
+      !releasedDriverIds.has(d.id)
   );
 
   if (vehiclesLoading || driversLoading) {
@@ -628,7 +618,7 @@ export default function FleetPage() {
   const language = useLanguageStore((s) => s.language);
   const [activeTab, setActiveTab] = useState("vehicles");
   const [search, setSearch] = useState("");
-  const { vehicleIds, driverIds } = useOnTripSets();
+  const { vehicleIds, driverIds, releasedDriverIds } = useOnTripSets();
 
   // Only vehicles/drivers are browsable directories worth searching — breakdown is already a
   // short, curated attention-list, not something ops needs to filter further.
@@ -667,7 +657,7 @@ export default function FleetPage() {
 
       {activeTab === "vehicles" && <VehiclesTab onTripIds={vehicleIds} search={search} />}
       {activeTab === "drivers" && <DriversTab onTripIds={driverIds} search={search} />}
-      {activeTab === "breakdown" && <BreakdownTab driverTripIds={driverIds} />}
+      {activeTab === "breakdown" && <BreakdownTab driverTripIds={driverIds} releasedDriverIds={releasedDriverIds} />}
     </div>
   );
 }
