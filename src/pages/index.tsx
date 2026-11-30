@@ -6,6 +6,7 @@ import { useVendorTrips } from "@/hooks/useVendorTrips";
 import type { components } from "@/lib/shared/api/schema.d";
 import { KpiCard } from "@/components/ui/KpiCard";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { computeFleetBusy } from "@/lib/fleetBusy";
 import { CalendarCheck, Truck, Users, DollarSign, ArrowRight, Clock, Bell, CircleDollarSign } from "lucide-react";
 
 type Trip = components["schemas"]["TripRequest"];
@@ -62,8 +63,16 @@ export default function DashboardPage() {
   const activeNow = activeTrips.length;
 
   const totalDrivers = drivers.length;
-  const availableDrivers = drivers.filter((d) => d.is_active !== false && d.status === "AVAILABLE").length;
-  const onTripDrivers = drivers.filter((d) => d.status === "ON_TRIP").length;
+  // A driver whose trip has run over an hour (stored status still ON_TRIP) shows as available.
+  const { releasedDriverIds } = computeFleetBusy(trips);
+  const availableDrivers = drivers.filter(
+    (d) =>
+      d.is_active !== false &&
+      (d.status === "AVAILABLE" || (d.status === "ON_TRIP" && releasedDriverIds.has(d.id)))
+  ).length;
+  const onTripDrivers = drivers.filter(
+    (d) => d.status === "ON_TRIP" && !releasedDriverIds.has(d.id)
+  ).length;
   const offlineDrivers = drivers.filter((d) => d.is_active === false || d.status === "OFFLINE").length;
 
   const availablePct = totalDrivers > 0 ? Math.round((availableDrivers / totalDrivers) * 100) : 0;
