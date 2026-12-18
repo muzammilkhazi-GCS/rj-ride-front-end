@@ -14,7 +14,7 @@ import { RitmoManualAllotModal } from "@/components/trips/RitmoManualAllotModal"
 import { RitmoManualSplitModal } from "@/components/trips/RitmoManualSplitModal";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useRideEvents } from "@/lib/shared/realtime/ws";
-import { AlertTriangle, BellRing, Building2, Car, CheckCircle, Clock, Inbox, MapPin, RefreshCw, Search, Send, User, Pencil, X } from "lucide-react";
+import { AlertTriangle, BellRing, Building2, Car, CheckCircle, Inbox, MapPin, RefreshCw, Search, Send, User, Pencil, X } from "lucide-react";
 import type { TripStatus } from "@/lib/types";
 
 // The RITMO endpoints are not in the committed OpenAPI schema, so we type them locally and
@@ -87,9 +87,19 @@ interface RitmoTrip {
   ritmo_last_push_error: string | null;
   ritmo_last_pushed_at: string | null;
   customer_name: string | null;
+  // The flight the passengers are on, as one line ("6E0785 · DEL → BLR"); null when RITMO sent none.
+  flight_display: string | null;
+  flight: {
+    number?: string;
+    date?: string;
+    time?: string;
+    from_airport?: string;
+    to_airport?: string;
+  } | null;
   stops: { kind: string; address: string }[];
   vehicles: RitmoVehicle[];
-  // Set when RITMO has submitted a pickup-time change that's waiting on ops to approve/reject
+  // Only set for a request still PENDING from before pickup-time changes were applied at once
+  // (nothing creates one now, and ops no longer approve/reject them here). It was: RITMO had submitted a pickup-time change waiting on ops to approve/reject
   // (apps.trips.models.TripModificationRequest) — null once resolved one way or another, or if
   // RITMO withdrew it first via its own cancel endpoint. At most one at a time per trip.
   // A passenger-count change never appears here (2026-09-24): it auto-applies immediately with
@@ -184,6 +194,19 @@ function countdown(iso: string, now: number): string {
 // dd/mm/yyyy, HH:mm — explicit "en-GB" rather than the browser's own locale (which reads
 // mm/dd/yyyy for a US-locale browser regardless of where the viewer actually is), so every
 // timestamp on this page reads the same way for every ops viewer.
+// A plain airplane silhouette (nose pointing right) - lucide's Plane is drawn at an angle and
+// does not read as a flight at this size.
+function AirplaneIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path
+        transform="rotate(90 12 12)"
+        d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"
+      />
+    </svg>
+  );
+}
+
 function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString("en-GB", {
     day: "2-digit",
@@ -261,10 +284,12 @@ export default function RitmoPage() {
       "trip.modification_cancelled": ["ritmo", "requests"],
     },
     handler: (event) => {
-      const payload = event.payload as { reference?: string };
-      if (event.type === "trip.modification_requested") {
+      const payload = event.payload as { reference?: string; pickup_at?: string; auto_applied?: boolean };
+      // RITMO's pickup-time change is applied at once (a passenger-count change also fires this
+      // event, but carries no pickup_at).
+      if (event.type === "trip.modification_applied" && payload.auto_applied && payload.pickup_at) {
         addToast(
-          `${payload.reference ?? "A trip"} — RITMO requested a pickup-time change.`,
+          `${payload.reference ?? "A trip"} — RITMO changed the pickup time to ${formatDateTime(payload.pickup_at)}.`,
           "info",
         );
       } else if (event.type === "trip.modification_cancelled") {
@@ -369,12 +394,9 @@ export default function RitmoPage() {
   };
 
   const [deciding, setDeciding] = useState<string | null>(null);
-  const [decidingModification, setDecidingModification] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { kind: "accept"; vehicleId: string }
     | { kind: "cancel"; vehicleId: string }
-    | { kind: "approveModification"; modificationId: string }
-    | { kind: "rejectModification"; modificationId: string }
     | null
   >(null);
   const [reassignModal, setReassignModal] = useState<{
@@ -470,59 +492,6 @@ export default function RitmoPage() {
       );
     } finally {
       setDeciding(null);
-    }
-  };
-
-  // Ok/Cancel on a RITMO-submitted pickup-time change (apps.trips.services.
-  // approve_pickup_time_modification / reject_pickup_time_modification). Pushing the outcome
-  // back to RITMO is a separate, not-yet-specified piece — these two only decide it on RIDE's
-  // side for now.
-  const approveModification = async (modificationId: string) => {
-    setDecidingModification(modificationId);
-    try {
-      const resp = await csrfFetch(`/api/v1/ritmo/modifications/${modificationId}/approve/`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-      });
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
-        throw new Error(body?.error?.message ?? `Approve failed (${resp.status})`);
-      }
-      addToast("Pickup time updated.", "success");
-      void qc.invalidateQueries({ queryKey: ["ritmo", "requests"] });
-    } catch (err) {
-      addToast(
-        isApiError(err) ? err.message : err instanceof Error ? err.message : "Failed to approve",
-        "error",
-      );
-    } finally {
-      setDecidingModification(null);
-    }
-  };
-
-  const rejectModification = async (modificationId: string) => {
-    setDecidingModification(modificationId);
-    try {
-      const resp = await csrfFetch(`/api/v1/ritmo/modifications/reject/${modificationId}/`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: "ops_declined" }),
-      });
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
-        throw new Error(body?.error?.message ?? `Reject failed (${resp.status})`);
-      }
-      addToast("Pickup time change rejected.", "success");
-      void qc.invalidateQueries({ queryKey: ["ritmo", "requests"] });
-    } catch (err) {
-      addToast(
-        isApiError(err) ? err.message : err instanceof Error ? err.message : "Failed to reject",
-        "error",
-      );
-    } finally {
-      setDecidingModification(null);
     }
   };
 
@@ -718,6 +687,29 @@ export default function RitmoPage() {
                     <span className="text-xs px-1.5 py-0.5 rounded bg-brand-blue/10 text-brand-blue font-medium">
                       RITMO: {trip.ritmo_ref}
                     </span>
+                    {trip.flight && (trip.flight.number || trip.flight_display) && (
+                      <div
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-brand-blue/20 bg-brand-blue/5 py-px pl-px pr-1 text-[11px]"
+                        title="Flight the passengers are on"
+                      >
+                        <span className="inline-flex items-center gap-0.5 rounded-sm bg-brand-blue px-1 py-px text-[10px] font-bold text-white">
+                          <AirplaneIcon className="w-3 h-3" />
+                          {trip.flight.number ?? trip.flight_display}
+                        </span>
+                        {(trip.flight.from_airport || trip.flight.to_airport) && (
+                          <span className="inline-flex items-center gap-0.5 font-bold text-text-primary">
+                            <span title="Departure">{trip.flight.from_airport ?? "—"}</span>
+                            <span className="font-normal text-brand-blue">→</span>
+                            <span title="Arrival">{trip.flight.to_airport ?? "—"}</span>
+                          </span>
+                        )}
+                        {(trip.flight.date || trip.flight.time) && (
+                          <span className="text-text-secondary">
+                            {[trip.flight.date, trip.flight.time].filter(Boolean).join(" · ")}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     {trip.ritmo_last_push_ok === false && (
                       <span
                         className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded bg-danger/10 text-danger font-medium"
@@ -768,59 +760,6 @@ export default function RitmoPage() {
                   )}
                 </div>
               </div>
-
-              {trip.pending_modification && (
-                <div className="mt-3 p-2.5 rounded border border-accent-gold/40 bg-accent-gold/10 flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex flex-col gap-1 text-sm">
-                    {trip.pending_modification.requested_pickup_at && (
-                      <span className="flex items-center gap-2 text-text-primary">
-                        <Clock className="w-4 h-4 text-accent-gold shrink-0" />
-                        RITMO wants to move pickup from time{" "}
-                        <span className="line-through text-text-tertiary">
-                          {formatDateTime(trip.pending_modification.previous_pickup_at!)}
-                        </span>{" "}
-                        to{" "}
-                        <strong>
-                          {formatDateTime(trip.pending_modification.requested_pickup_at)}
-                        </strong>
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      className="bg-success! hover:bg-success/90! shadow-none!"
-                      disabled={decidingModification === trip.pending_modification.modification_request_id}
-                      onClick={() =>
-                        setPendingConfirm({
-                          kind: "approveModification",
-                          modificationId: trip.pending_modification!.modification_request_id,
-                        })
-                      }
-                    >
-                      <CheckCircle className="w-3.5 h-3.5" />
-                      {decidingModification === trip.pending_modification.modification_request_id
-                        ? "Working…"
-                        : "Accept"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      disabled={decidingModification === trip.pending_modification.modification_request_id}
-                      onClick={() =>
-                        setPendingConfirm({
-                          kind: "rejectModification",
-                          modificationId: trip.pending_modification!.modification_request_id,
-                        })
-                      }
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      Reject
-                    </Button>
-                  </div>
-                </div>
-              )}
 
               <div className="mt-3 space-y-2">
                 {trip.vehicles.map((v) => {
@@ -1174,39 +1113,23 @@ export default function RitmoPage() {
         <ConfirmDialog
           open
           title={
-            pendingConfirm.kind === "accept"
-              ? "Accept this request?"
-              : pendingConfirm.kind === "cancel"
-                ? "Cancel this request?"
-                : pendingConfirm.kind === "approveModification"
-                  ? "Accept the pickup-time change?"
-                  : "Reject the pickup-time change?"
+            pendingConfirm.kind === "accept" ? "Accept this request?" : "Cancel this request?"
           }
           message={
             pendingConfirm.kind === "accept"
               ? "This auto-allots the first free vendor and confirms the trip with them."
-              : pendingConfirm.kind === "cancel"
-                ? "This cancels the request and best-effort notifies RITMO. This can't be undone."
-                : pendingConfirm.kind === "approveModification"
-                  ? "This updates the trip's pickup time to what RITMO requested."
-                  : "RITMO's requested pickup time will be declined; the trip keeps its current pickup time."
+              : "This cancels the request and best-effort notifies RITMO. This can't be undone."
           }
           confirmLabel={
-            pendingConfirm.kind === "accept" || pendingConfirm.kind === "approveModification"
-              ? "Accept"
-              : pendingConfirm.kind === "cancel"
-                ? "Cancel request"
-                : "Reject"
+            pendingConfirm.kind === "accept" ? "Accept" : "Cancel request"
           }
           cancelLabel="Back"
-          destructive={pendingConfirm.kind === "cancel" || pendingConfirm.kind === "rejectModification"}
+          destructive={pendingConfirm.kind === "cancel"}
           onConfirm={() => {
             const p = pendingConfirm;
             setPendingConfirm(null);
             if (p.kind === "accept") void accept(p.vehicleId);
-            else if (p.kind === "cancel") void cancel(p.vehicleId);
-            else if (p.kind === "approveModification") void approveModification(p.modificationId);
-            else void rejectModification(p.modificationId);
+            else void cancel(p.vehicleId);
           }}
           onCancel={() => setPendingConfirm(null)}
         />

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Fragment, useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLanguageStore, t, apiClient, keys, QueryBoundary, formatMoney, toMinor, csrfFetch } from "@/lib/shared";
 import type { components } from "@/lib/shared/api/schema.d";
@@ -16,8 +16,11 @@ import { Badge } from "@/components/ui/Badge";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { DateTimePicker } from "@/components/ui/DateTimePicker";
 import { useToastStore } from "@/stores/toastStore";
+import { KmSlabEditor } from "./KmSlabEditor";
+import { emptyRows, rowsFromSlabs, slabsFromRows, type KmSlab, type KmSlabRow } from "./kmSlabs";
 
-type RateCard = components["schemas"]["RateCard"];
+// km_slabs is newer than the generated schema.
+type RateCard = components["schemas"]["RateCard"] & { km_slabs?: KmSlab[] | null };
 type BasisEnum = components["schemas"]["BasisEnum"];
 // "Hotel Rate" is not a real RateCard.Basis value on the backend — it is a UI-only choice in
 // this same Basis dropdown that routes to a wholly separate model/endpoint
@@ -73,6 +76,7 @@ type RateCardInput = {
   vehicle_type_id: string;
   basis: BasisChoice;
   rate_per_km_minor?: number | null;
+  km_slabs?: KmSlab[] | null;
   rate_per_hour_minor?: number | null;
   currency?: string;
   modifiers?: Record<string, unknown>;
@@ -97,6 +101,7 @@ interface DisplayRow {
   /** Whole days until valid_to (0 = last day, negative = expired, null = no expiry). */
   days_remaining?: number | null;
   rate_per_km_minor?: number | null;
+  km_slabs?: KmSlab[] | null;
   rate_per_hour_minor?: number | null;
   pickup_price_minor?: number;
   drop_price_minor?: number;
@@ -122,7 +127,10 @@ function toWire(input: RateCardInput): Record<string, unknown> {
     vendor: input.vendor_id,
     vehicle_type: input.vehicle_type_id,
     basis: input.basis,
-    rate_per_km_minor: input.rate_per_km_minor ?? undefined,
+    // Explicit nulls on a per-km card: switching between a single rate and distance ranges has
+    // to clear the other one, and an omitted key leaves it unchanged.
+    rate_per_km_minor: input.basis === "PER_KM" ? (input.rate_per_km_minor ?? null) : (input.rate_per_km_minor ?? undefined),
+    km_slabs: input.km_slabs ?? null,
     rate_per_hour_minor: input.rate_per_hour_minor ?? undefined,
     currency: input.currency || undefined,
     modifiers: input.modifiers,
@@ -205,6 +213,7 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
       vehicle_type_name: r.vehicle_type_name,
       vehicle_type: r.vehicle_type,
       rate_per_km_minor: r.rate_per_km_minor,
+      km_slabs: r.km_slabs,
       rate_per_hour_minor: r.rate_per_hour_minor,
       currency: r.currency,
       valid_from: r.valid_from,
@@ -446,6 +455,12 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
   const [drawerMode, setDrawerMode] = useState<"create" | "edit" | "supersede">("create");
   const [formData, setFormData] = useState<RateCardInput>(emptyForm);
 
+  // ------------------------------------------------------------ per-km: one rate, or ranges
+  const [perKmMode, setPerKmMode] = useState<"SINGLE" | "RANGES">("SINGLE");
+  const [slabRows, setSlabRows] = useState<KmSlabRow[]>(emptyRows);
+  const [minFareText, setMinFareText] = useState("");
+  const isRanges = formData.basis === "PER_KM" && perKmMode === "RANGES";
+
   // ------------------------------------------------------------ hotel-rate-only form state
   const [airportCode, setAirportCode] = useState("");
   const [selectedHotel, setSelectedHotel] = useState<HotelSearchResult | null>(null);
@@ -457,7 +472,6 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
   // Editing OR adding a version to an existing hotel rate: the vendor / vehicle type / airport /
   // hotel are fixed (changing any would be a different deal).
   const isExistingHotelDeal = isHotelRate && supersedingId !== null;
-
   const selectedVendor = vendors.find((v) => v.id === formData.vendor_id);
   const vendorAirportCodes = splitAirportCodes(selectedVendor?.airport_code);
   const showAirportPicker = vendorAirportCodes.length > 1;
@@ -512,6 +526,9 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
       perKm: minorToDollarText(emptyForm.rate_per_km_minor),
       perHour: minorToDollarText(emptyForm.rate_per_hour_minor),
     });
+    setPerKmMode("SINGLE");
+    setSlabRows(emptyRows());
+    setMinFareText("");
     resetHotelFormState();
     setDrawerOpen(true);
   };
@@ -586,6 +603,11 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
       perKm: minorToDollarText(rc.rate_per_km_minor),
       perHour: minorToDollarText(rc.rate_per_hour_minor),
     });
+    setPerKmMode(rc.km_slabs?.length ? "RANGES" : "SINGLE");
+    setSlabRows(rc.km_slabs?.length ? rowsFromSlabs(rc.km_slabs) : emptyRows());
+    // Shown in ranges mode so a minimum already on the card cannot override a range unseen.
+    const minFare = (rc.modifiers as Record<string, unknown> | undefined)?.min_fare_minor;
+    setMinFareText(typeof minFare === "number" ? minorToDollarText(minFare) : "");
     setDrawerOpen(true);
   };
 
@@ -670,7 +692,7 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
     const perKm = toMinorOrUndefined(rateText.perKm);
     const perHour = toMinorOrUndefined(rateText.perHour);
 
-    if (formData.basis === "PER_KM" && perKm === undefined) {
+    if (formData.basis === "PER_KM" && !isRanges && perKm === undefined) {
       addToast("Enter a per-km rate.", "error");
       return;
     }
@@ -679,9 +701,25 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
       return;
     }
 
+    let kmSlabs: KmSlab[] | null = null;
+    let modifiers = formData.modifiers;
+    if (isRanges) {
+      const parsed = slabsFromRows(slabRows, (value) => toMinor(value, currency));
+      if ("error" in parsed) {
+        addToast(parsed.error, "error");
+        return;
+      }
+      kmSlabs = parsed.slabs;
+      const { min_fare_minor: _replaced, ...rest } = formData.modifiers ?? {};
+      const minFare = toMinorOrUndefined(minFareText);
+      modifiers = minFare === undefined ? rest : { ...rest, min_fare_minor: minFare };
+    }
+
     const input: RateCardInput = {
       ...formData,
-      rate_per_km_minor: perKm,
+      modifiers,
+      rate_per_km_minor: isRanges ? null : perKm,
+      km_slabs: kmSlabs,
       rate_per_hour_minor: perHour,
     };
 
@@ -732,10 +770,34 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
       // Per explicit instruction: show each card's OWN currency (INR for JBM/kaif/chaudhary/
       // delhi vendor, USD for Hubballi, ...) — was hardcoded to "USD" regardless of the row's
       // real stored currency, so an INR card still rendered with a $ sign.
-      render: (val, row): React.ReactNode =>
-        val
-          ? formatMoney(val as number, ((row as Record<string, unknown>).currency as string) || "USD")
-          : t("dash", language),
+      render: (val, row): React.ReactNode => {
+        const { currency, km_slabs: slabs } = row as unknown as DisplayRow;
+        if (slabs?.length) {
+          return (
+            <div className="inline-grid grid-cols-[auto_auto] items-center gap-x-4 gap-y-1 whitespace-nowrap text-xs tabular-nums">
+              {slabs.map((slab, i) => {
+                const from = slabs[i - 1]?.upto_km ?? 0;
+                // Whole amounts lose their ".00" so the column scans cleanly.
+                const price = formatMoney(slab.amount_minor, currency || "USD").replace(/\.00$/, "");
+                return (
+                  <Fragment key={i}>
+                    <span className="text-text-secondary">
+                      {slab.upto_km == null ? `${from}+ km` : `${from}–${slab.upto_km} km`}
+                    </span>
+                    <span className="text-right font-semibold text-text-primary">
+                      {price}
+                      <span className="ml-1 inline-block w-7 text-left text-[10px] font-normal text-text-secondary">
+                        {slab.type === "FIXED" ? "flat" : "/km"}
+                      </span>
+                    </span>
+                  </Fragment>
+                );
+              })}
+            </div>
+          );
+        }
+        return val ? formatMoney(val as number, currency || "USD") : t("dash", language);
+      },
     },
     {
       key: "rate_per_hour_minor",
@@ -1005,6 +1067,35 @@ export const RateCardsTab: React.FC<RateCardsTabProps> = ({ searchQuery = "" }) 
           </FormField>
 
           {formData.basis === "PER_KM" && (
+            <FormField label="Pricing type">
+              <Select
+                value={perKmMode}
+                onChange={(e) => setPerKmMode(e.target.value as "SINGLE" | "RANGES")}
+                options={[
+                  { value: "SINGLE", label: "Single rate per km" },
+                  { value: "RANGES", label: "Distance ranges" },
+                ]}
+              />
+            </FormField>
+          )}
+
+          {isRanges && (
+            <>
+              <FormField label="Distance ranges" required>
+                <KmSlabEditor
+                  rows={slabRows}
+                  onChange={setSlabRows}
+                  symbol={CURRENCY_SYMBOL[formData.currency ?? "USD"] ?? formData.currency ?? ""}
+                />
+              </FormField>
+              <FormField label={`Minimum fare (${CURRENCY_SYMBOL[formData.currency ?? "USD"] ?? formData.currency})`} hint="Optional — leave empty so that only the ranges decide the price.">
+                <Input type="number" min="0" step="0.01" value={minFareText}
+                  onChange={(e) => setMinFareText(e.target.value)} />
+              </FormField>
+            </>
+          )}
+
+          {formData.basis === "PER_KM" && !isRanges && (
             <FormField label={`${t("ratePerKm", language)} (${CURRENCY_SYMBOL[formData.currency ?? "USD"] ?? formData.currency})`}>
               <Input
                 type="number"
